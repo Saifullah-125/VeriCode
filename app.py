@@ -59,6 +59,36 @@ def normalize_language(language):
         return None
     return SUPPORTED_LANGUAGES.get(language.strip().lower())
 
+def validate_workspace_request(payload):
+    """Validate the language and source fields used by a workspace request."""
+    if not isinstance(payload, dict):
+        return None, None, "Request payload must be an object."
+
+    raw_language = payload.get("language", "")
+    raw_language = raw_language.strip() if isinstance(raw_language, str) else ""
+    normalized = normalize_language(raw_language)
+
+    display_names = {
+        "c": "C",
+        "cpp": "C++",
+        "python": "Python",
+        "java": "Java",
+    }
+
+    if normalized is None:
+        return (
+            None,
+            None,
+            f"Unsupported language: '{raw_language}'. Allowed: C, C++, Python, Java.",
+        )
+
+    display_language = display_names[normalized]
+    source_code = payload.get("source_code")
+
+    if not isinstance(source_code, str) or not source_code.strip():
+        return display_language, "", "Source code cannot be empty."
+
+    return display_language, source_code, None
 
 @login_manager.user_loader
 def load_user(user_id):

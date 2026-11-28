@@ -7,6 +7,7 @@ from security.risk_evaluator import calculate_risk_profile, merge_and_deduplicat
 from security.secrets import scan_secrets
 from security.secrets.value_re_analyzer import analyze_values_with_re
 
+import re
 
 def test_secret_redaction_masks_credentials_before_ai():
     raw = 'char password[32] = "SuperSecret_2026!"; const char *k = "sk-live-1234567890abcdef999";'
@@ -69,7 +70,7 @@ val = eval("2 + 2")
     assert summary["targets_hardened"] == 2
 
     cpp_entry = hardened["C++"]
-    assert "gets(" not in cpp_entry["code"]
+    assert re.search(r"\bgets\s*\(", cpp_entry["code"]) is None
     assert "fgets(" in cpp_entry["code"]
     assert "super_secret_123" not in cpp_entry["code"]
     assert "#include <cstdio>" in cpp_entry["code"]
