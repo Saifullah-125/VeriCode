@@ -13,6 +13,25 @@ Supporting **C, C++, Python, and Java** with upfront language selection, compile
   1. **Web Dashboard**: Interactive two-step wizard with visual language cards, sample loaders, compiler tabs, and ReportLab PDF export.
   2. **Interactive CLI (`cli_analyzer.py`)**: Terminal workflow that interactively asks for language, input mode, and prints exact weak parts.
 - **Authentication**: SQLite-backed user registration and login session management.
+- **Web protections**: CSRF tokens on browser form/API writes, in-memory login
+  throttling (five failed attempts per IP per 15 minutes), and stronger password
+  rules (12+ characters with upper/lowercase, number, and special character).
+
+The built-in login throttling is process-local. A multi-worker or public
+deployment should use a shared rate-limit store and enable HTTPS cookie security
+with `COOKIE_SECURE=1`.
+
+### AI-assisted code translation
+
+When `GEMINI_API_KEY` is available in the environment, the translator asks the
+configured Gemini model for complete source files and checks generated syntax
+with a local compiler when one is installed. A failed local check triggers one
+AI repair attempt; if that still fails, VeriCode falls back to its local
+transcompiler. Without an API key, the local transcompiler is used directly.
+Source code is sent to Gemini only when this API key is configured; detected
+secrets are redacted before the request. C/C++ verification requires `gcc` or
+`g++`, Java verification requires `javac`, and Python is checked by Python's
+parser.
 
 ## Quick Start
 
@@ -23,8 +42,14 @@ Supporting **C, C++, Python, and Java** with upfront language selection, compile
 
 2. Run automated tests:
    ```bash
-   python -m pytest tests/test_compiler.py
+   python -m pytest -q
    ```
+
+   This runs the complete test suite, including compiler pipelines, workspace
+   validation, secret scanning, translation hardening, and AI-agent behavior.
+   Translation outputs are marked `verified` only when a local syntax/compiler
+   check succeeds. C/C++, Java, and Python compiler checks require the relevant
+   local toolchain; without it, the result remains unverified.
 
 3. Launch Web Application:
    ```bash

@@ -11,9 +11,11 @@
 {% endblock %}
 {% block content %}
 <div class="auth"><form class="card" method="post" data-fx>
-  <h1>Create your account</h1><p>Pick a username and a password of at least 6 characters.</p>
-  <input name="username" placeholder="Username" autocomplete="username" required>
-  <input name="password" type="password" placeholder="Password" autocomplete="new-password" minlength="6" required>
+  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+  <h1>Create your account</h1><p>Choose a username and a strong password.</p>
+  <input name="username" placeholder="Username" autocomplete="username" minlength="3" maxlength="32" pattern="[A-Za-z0-9_.-]+" required>
+  <input name="password" type="password" placeholder="Password" autocomplete="new-password" minlength="12" required>
+  <small>Password needs 12+ characters, uppercase and lowercase letters, a number, and a special character.</small>
   <button class="btn main">Create account</button>
   <div class="alt">Already registered? <a href="{{ url_for('login') }}">Log in</a></div>
 </form></div>

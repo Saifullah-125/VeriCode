@@ -210,7 +210,7 @@ $('#go').onclick=async()=>{
  const ed=curEditor();
  const code=ed?ed.value:'';if(!code.trim())return showErr('Add some code first.');
  const b=$('#go');b.classList.add('busy');$('#err').innerHTML='';pulse();
- try{const r=await fetch('/analyze',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({code,language:targetLang})});
+ try{const r=await fetch('/analyze',{method:'POST',headers:{'Content-Type':'application/json','X-CSRF-Token':document.querySelector('meta[name="csrf-token"]').content},body:JSON.stringify({code,language:targetLang})});
   if(r.redirected||r.status===401){location.href='/login';return}
   const d=await r.json();
   if(!d.success){
@@ -446,15 +446,18 @@ function runTrans(t){const el=$('#trn'),E=Object.entries(t);if(!TT[cur].pos)el.i
   const metaBadges=isObj&&v.risk_before!==undefined
     ?`<div class="tr-meta"><span class="pill" style="background:var(--hi)">Before ${esc(v.risk_before)}/100</span><span class="pill" style="background:var(--lo)">After ${esc(v.risk_after)}/100</span>${v.risk_reduction>0?`<span class="pill" style="background:var(--a1);color:#06101a">-${esc(v.risk_reduction)} Risk Reduced</span>`:''}</div>`
     :'';
+  const verificationBadge=isObj&&typeof v.verified==='boolean'
+    ?`<div class="tr-meta"><span class="pill" style="background:${v.verified?'var(--lo)':'var(--hi)'}">${v.verified?'Syntax verified':'Not verified'}</span></div>`
+    :'';
   const notesHtml=isObj&&Array.isArray(v.ai_suggestions)&&v.ai_suggestions.length
     ?`<div class="tr-notes"><b>AI Agent Hardening:</b> ${v.ai_suggestions.map(x=>esc(x)).join(' · ')}</div>`
     :'';
   const h=document.createElement('div');h.dataset.k=k;const old=el.querySelector('[data-k="'+k+'"]');if(old)old.remove();
-  h.innerHTML=`<h4 style="margin:6px 0">${esc(name)}</h4>${metaBadges}${notesHtml}<div class="out-code"><div class="gutter">1</div><pre></pre></div>`;
+  h.innerHTML=`<h4 style="margin:6px 0">${esc(name)}</h4>${metaBadges}${verificationBadge}${notesHtml}<div class="out-code"><div class="gutter">1</div><pre></pre></div>`;
   el.appendChild(h);const pre=h.querySelector('pre'),gut=h.querySelector('.gutter');pre.onscroll=()=>{gut.scrollTop=pre.scrollTop};
   narr(`Step ${k+1}/${n}: the transcompiler + AI agent writes hardened <b>${esc(name)}</b> code.`,k+1,n);
   for(let q=0;q<s.length&&!skip;q+=4){const curTxt=s.slice(0,q+4);pre.textContent=curTxt;gut.textContent=lineNums(curTxt);if(q%16===0)tk();await wait(10)}pre.textContent=s;gut.textContent=lineNums(s)},900,'translation')}
-async function pdf(){const r=await fetch('/export-pdf',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({findings:last.findings,language:last.language,risk_profile:last.risk_profile})});
+async function pdf(){const r=await fetch('/export-pdf',{method:'POST',headers:{'Content-Type':'application/json','X-CSRF-Token':document.querySelector('meta[name="csrf-token"]').content},body:JSON.stringify({findings:last.findings,language:last.language,risk_profile:last.risk_profile})});
  const u=URL.createObjectURL(await r.blob()),a=document.createElement('a');a.href=u;a.download=`secure_compiler_${last.language}_audit.pdf`;a.click();URL.revokeObjectURL(u)}
 </script>
 {% endblock %}

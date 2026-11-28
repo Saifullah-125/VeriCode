@@ -1,7 +1,12 @@
 import io
 import os
+import hmac
+import secrets
+import time
+import threading
+from collections import defaultdict, deque
 from xml.sax.saxutils import escape as _x
-from flask import Flask, render_template, request, jsonify, send_file, redirect, url_for, flash
+from flask import Flask, render_template, request, jsonify, send_file, redirect, url_for, flash, session, abort
 from flask_login import LoginManager, login_user, logout_user, login_required, current_user
 from reportlab.lib.pagesizes import letter
 from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle, HRFlowable
@@ -16,7 +21,7 @@ from security.c_cpp_engine import CCppSecurityEngine
 from security.python_engine import analyze_python_code
 from security.java_engine import analyze_java_code
 from security.risk_evaluator import calculate_risk_profile
-from auth import init_db, User
+from auth import init_db, User, validate_password
 
 from security.secrets.value_re_analyzer import analyze_values_with_re
 from security.risk_evaluator import merge_and_deduplicate_findings, calculate_risk_profile
@@ -37,6 +42,9 @@ else:
         app.secret_key = _f.read()
 
 app.config['MAX_CONTENT_LENGTH'] = 2 * 1024 * 1024
+app.config['SESSION_COOKIE_HTTPONLY'] = True
+app.config['SESSION_COOKIE_SAMESITE'] = 'Lax'
+app.config['SESSION_COOKIE_SECURE'] = os.environ.get('COOKIE_SECURE', '0').strip().lower() in {'1', 'true', 'yes', 'on'}
 
 SUPPORTED_LANGUAGES = {
     "c": "c",
@@ -53,42 +61,81 @@ login_manager.init_app(app)
 login_manager.login_view = 'login'
 login_manager.login_message_category = 'error'
 
+_login_attempts = defaultdict(deque)
+_login_attempts_lock = threading.Lock()
+_LOGIN_ATTEMPT_LIMIT = 5
+_LOGIN_WINDOW_SECONDS = 15 * 60
+
+
+def get_csrf_token():
+    token = session.get('_csrf_token')
+    if not token:
+        token = secrets.token_urlsafe(32)
+        session['_csrf_token'] = token
+    return token
+
+
+@app.context_processor
+def inject_csrf_token():
+    return {'csrf_token': get_csrf_token}
+
+
+@app.before_request
+def protect_requests():
+    if request.method in {'POST', 'PUT', 'PATCH', 'DELETE'}:
+        expected = session.get('_csrf_token', '')
+        supplied = request.headers.get('X-CSRF-Token') or request.form.get('csrf_token', '')
+        if not expected or not supplied or not hmac.compare_digest(expected, supplied):
+            abort(400, description='Invalid or missing CSRF token.')
+
+    if request.endpoint == 'login' and request.method == 'POST':
+        now = time.monotonic()
+        client_key = request.remote_addr or 'unknown'
+        with _login_attempts_lock:
+            attempts = _login_attempts[client_key]
+            while attempts and now - attempts[0] >= _LOGIN_WINDOW_SECONDS:
+                attempts.popleft()
+            if len(attempts) >= _LOGIN_ATTEMPT_LIMIT:
+                return 'Too many login attempts. Try again in 15 minutes.', 429
+            attempts.append(now)
+
+
+def clear_login_attempts(client_key):
+    with _login_attempts_lock:
+        _login_attempts.pop(client_key, None)
+
 
 def normalize_language(language):
     if not language or not isinstance(language, str):
         return None
     return SUPPORTED_LANGUAGES.get(language.strip().lower())
 
+
 def validate_workspace_request(payload):
-    """Validate the language and source fields used by a workspace request."""
+    """Validate the language and source fields used by a workspace request.
+
+    The workspace UI uses display names (for example, ``C++``), while the
+    analysis pipeline accepts canonical internal names (``cpp``). Return the
+    display name here because this helper is also used by the workspace API
+    contract and its tests.
+    """
     if not isinstance(payload, dict):
         return None, None, "Request payload must be an object."
 
     raw_language = payload.get("language", "")
     raw_language = raw_language.strip() if isinstance(raw_language, str) else ""
     normalized = normalize_language(raw_language)
-
-    display_names = {
-        "c": "C",
-        "cpp": "C++",
-        "python": "Python",
-        "java": "Java",
-    }
+    display_names = {"c": "C", "cpp": "C++", "python": "Python", "java": "Java"}
 
     if normalized is None:
-        return (
-            None,
-            None,
-            f"Unsupported language: '{raw_language}'. Allowed: C, C++, Python, Java.",
-        )
+        return None, None, f"Unsupported language: '{raw_language}'. Allowed: C, C++, Python, Java."
 
-    display_language = display_names[normalized]
     source_code = payload.get("source_code")
-
     if not isinstance(source_code, str) or not source_code.strip():
-        return display_language, "", "Source code cannot be empty."
+        return display_names[normalized], "", "Source code cannot be empty."
 
-    return display_language, source_code, None
+    return display_names[normalized], source_code, None
+
 
 @login_manager.user_loader
 def load_user(user_id):
@@ -104,6 +151,7 @@ def login():
         password = request.form.get('password', '')
         user = User.authenticate(username, password)
         if user:
+            clear_login_attempts(request.remote_addr or 'unknown')
             login_user(user)
             return redirect(url_for('index'))
         flash('Invalid username or password.', 'error')
@@ -117,10 +165,13 @@ def register():
     if request.method == 'POST':
         username = request.form.get('username', '').strip()
         password = request.form.get('password', '')
+        password_error = validate_password(password)
         if not username or not password:
             flash('All fields are required.', 'error')
-        elif len(password) < 6:
-            flash('Password must be at least 6 characters long.', 'error')
+        elif len(username) < 3 or len(username) > 32 or not all(ch.isalnum() or ch in '._-' for ch in username):
+            flash('Username must be 3–32 characters and use only letters, numbers, dots, underscores, or hyphens.', 'error')
+        elif password_error:
+            flash(password_error, 'error')
         elif User.register(username, password):
             flash('Account created successfully! Please log in.', 'success')
             return redirect(url_for('login'))
@@ -129,7 +180,7 @@ def register():
     return render_template('register.html')
 
 
-@app.route('/logout')
+@app.route('/logout', methods=['POST'])
 @login_required
 def logout():
     logout_user()
@@ -380,4 +431,7 @@ def export_pdf():
 
 
 if __name__ == '__main__':
-    app.run(debug=True, port=5000)
+    debug_enabled = os.environ.get("FLASK_DEBUG", "false").strip().lower() in {
+        "1", "true", "yes", "on"
+    }
+    app.run(debug=debug_enabled, port=5000)

@@ -8,7 +8,20 @@ import re
 
 def get_all_conversions(source_code, source_lang):
     langs = ["c", "cpp", "python", "java"]
-    return {target: transcompile(source_code, source_lang, target) for target in langs}
+    # Ask the optional AI translator for a full program translation first.
+    # When it is disabled/unavailable or returns unusable code, retain the
+    # deterministic local transcompiler as a no-network fallback.
+    from ai_agent.code_translator import translate_code
+
+    return {
+        target: translate_code(
+            source_code,
+            source_lang,
+            target,
+            fallback=lambda target=target: transcompile(source_code, source_lang, target),
+        )
+        for target in langs
+    }
 
 def transcompile(source_code, from_lang, to_lang):
     from_l = from_lang.lower().strip()
@@ -35,6 +48,7 @@ class _PyToTargetVisitor(ast.NodeVisitor):
         self.functions = []
         self.var_types = {}
         self.has_input = False
+        self.input_vars = set()
 
     def _extract_input_call(self, node):
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
@@ -245,6 +259,13 @@ class _PyToTargetVisitor(ast.NodeVisitor):
 
                     inferred = self._infer_type(stmt.value)
                     expr_str = self._expr(stmt.value)
+                    if self.target == 'c' and inferred == 'String' and name in self.input_vars:
+                        if name not in self.var_types:
+                            self.var_types[name] = 'String'
+                            lines.append(f'{pad}char {name}[128] = {expr_str};')
+                        else:
+                            lines.append(f'{pad}snprintf({name}, sizeof({name}), "%s", {expr_str});')
+                        continue
                     if name not in self.var_types:
                         self.var_types[name] = inferred
                         t_str = self._map_type(inferred)
@@ -408,6 +429,14 @@ def _transcompile_from_python(source_code, target_lang):
         return source_code
 
     visitor = _PyToTargetVisitor(target_lang)
+    for node in ast.walk(tree):
+        if (
+            isinstance(node, ast.Assign)
+            and len(node.targets) == 1
+            and isinstance(node.targets[0], ast.Name)
+            and visitor._extract_input_call(node.value) is not None
+        ):
+            visitor.input_vars.add(node.targets[0].id)
     main_body = visitor._convert_stmt_list(tree.body, 2 if target_lang == 'java' else 1)
 
     explicit_main = next((f for f in visitor.functions if f['name'] == 'main'), None)

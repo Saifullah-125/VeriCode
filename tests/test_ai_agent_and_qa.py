@@ -1,5 +1,7 @@
 """Phase 6 Integration QA & Acceptance Tests (AI Agent, Secrets, Risk Reduction, Multi-Language)."""
 
+import re
+
 from ai_agent.redactor import redact_secrets_in_text
 from ai_agent.remediator import generate_remediation_suggestions
 from ai_agent.translation_hardener import harden_translations
@@ -7,7 +9,6 @@ from security.risk_evaluator import calculate_risk_profile, merge_and_deduplicat
 from security.secrets import scan_secrets
 from security.secrets.value_re_analyzer import analyze_values_with_re
 
-import re
 
 def test_secret_redaction_masks_credentials_before_ai():
     raw = 'char password[32] = "SuperSecret_2026!"; const char *k = "sk-live-1234567890abcdef999";'
@@ -75,11 +76,49 @@ val = eval("2 + 2")
     assert "super_secret_123" not in cpp_entry["code"]
     assert "#include <cstdio>" in cpp_entry["code"]
     assert cpp_entry["risk_after"] < cpp_entry["risk_before"]
+    assert "verified" in cpp_entry
+    assert cpp_entry["verified"] == (
+        cpp_entry["compiler_check"].get("checked") is True
+        and cpp_entry["compiler_check"].get("compiles") is True
+    )
 
     py_entry = hardened["Python"]
     assert "ast.literal_eval(" in py_entry["code"]
     assert "super_secret_123" not in py_entry["code"]
     assert py_entry["risk_after"] <= py_entry["risk_before"]
+    assert py_entry["verified"] is True
+
+
+def test_translation_check_rejects_empty_output_and_reports_compile_failure(monkeypatch):
+    from ai_agent import translation_hardener
+
+    empty_check = translation_hardener._verify_local_compiler_syntax("  \n", "python")
+    assert empty_check["checked"] is True
+    assert empty_check["compiles"] is False
+
+    monkeypatch.setattr(
+        translation_hardener,
+        "_verify_local_compiler_syntax",
+        lambda code, language: {"checked": True, "compiles": False, "error": "test failure"},
+    )
+    results, _ = harden_translations({"Python": "print('ok')"}, "C", [])
+    assert results["Python"]["verified"] is False
+    assert any("has not been verified" in note for note in results["Python"]["ai_suggestions"])
+
+
+def test_c_translation_of_environment_secret_avoids_unsupported_ternary():
+    source = '''
+int main() {
+    String password = os.getenv("PASSWORD", "");
+    return 0;
+}
+'''
+
+    translated, _ = harden_translations({"C": source}, "Python", [])[0:2]
+    c_code = translated["C"]["code"]
+
+    assert 'const char *password = getenv("PASSWORD");' in c_code
+    assert "?" not in c_code
 
 
 def test_value_re_detects_renamed_secret_identifier():

@@ -3,6 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="csrf-token" content="{{ csrf_token() }}">
 <title>{% block title %}Secure Compiler{% endblock %}</title>
 <link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;700&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
 <style>
@@ -63,7 +64,10 @@ body.enter #wipe{clip-path:circle(150% at 50% 50%);animation:out .7s .05s forwar
   <button class="btn" id="mus"><span class="eq"><b></b><b></b><b></b></span>Music</button>
   {% if current_user.is_authenticated %}
   <span style="color:var(--mut)">{{ current_user.username }}</span>
-  <a class="btn" href="{{ url_for('logout') }}">Log out</a>
+  <form method="post" action="{{ url_for('logout') }}" style="display:inline">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <button class="btn" type="submit">Log out</button>
+  </form>
   {% endif %}
 </header>
 <main class="page">

@@ -11,6 +11,7 @@
 {% endblock %}
 {% block content %}
 <div class="auth"><form class="card" method="post" data-fx>
+  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
   <h1>Welcome back</h1><p>Log in to scan your code for security problems.</p>
   <input name="username" placeholder="Username" autocomplete="username" required>
   <input name="password" type="password" placeholder="Password" autocomplete="current-password" required>

@@ -1,9 +1,25 @@
 import sqlite3
 import os
+import re
 from flask_login import UserMixin
 from werkzeug.security import generate_password_hash, check_password_hash
 
 DB_PATH = "users.db"
+
+
+def validate_password(password):
+    """Return an error message for weak passwords, or None when acceptable."""
+    if not isinstance(password, str) or len(password) < 12:
+        return "Password must be at least 12 characters long."
+    if not any(ch.islower() for ch in password):
+        return "Password must include a lowercase letter."
+    if not any(ch.isupper() for ch in password):
+        return "Password must include an uppercase letter."
+    if not any(ch.isdigit() for ch in password):
+        return "Password must include a number."
+    if not re.search(r"[^A-Za-z0-9]", password):
+        return "Password must include a special character."
+    return None
 
 def init_db():
     conn = sqlite3.connect(DB_PATH)

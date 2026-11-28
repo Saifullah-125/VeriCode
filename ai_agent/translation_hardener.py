@@ -1,9 +1,9 @@
 """Post-Translation Security Filter & Language-Specific Compiler Hardener.
 
-Ensures every translated target (C, C++, Python, Java) uses valid, compilable
-syntax for that target language—including round-trip translations such as
-C -> Python -> C—while hardening risky sinks, externalizing secrets, and
-reducing risk scores without altering GUI or unrelated modules.
+Ensures every translated target (C, C++, Python, Java) uses strictly idiomatic,
+compilable syntax for that target language, strips leaked cross-language calls
+(such as Python `os.getenv(...)` or `os.System.getenv(...)` in C/C++/Java),
+fixes buffer/type mismatches, and lowers risk scores.
 """
 
 import os
@@ -71,117 +71,54 @@ def _clean_env_key(raw_key: str) -> str:
     return k or "APP_SECRET"
 
 
-def _sanitize_c_roundtrip_lines(code: str, is_cpp: bool, notes: List[str]) -> str:
-    """Fix common C -> Python -> C round-trip syntax and type issues so C/C++ compiles cleanly."""
+def _harden_c_or_cpp(code: str, is_cpp: bool) -> Tuple[str, List[str]]:
+    notes: List[str] = []
     out = code or ""
 
-    # Normalize Python booleans/None or leaked os.environ.get / os.getenv / input() in C/C++
-    out = re.sub(r"\bTrue\b", "1", out)
-    out = re.sub(r"\bFalse\b", "0", out)
-    out = re.sub(r"\bNone\b", "NULL", out)
-
-    def _repl_env_call(m: re.Match) -> str:
-        env_key = _clean_env_key(m.group(1))
-        notes.append(f'Normalized environment lookup to C/C++ getenv("{env_key}").')
-        return f'getenv("{env_key}")'
-
-    out = re.sub(
-        r'\bos\.(?:environ\.get|getenv)\s*\(\s*"([^"]*)"(?:\s*,\s*"[^"]*")?\s*\)',
-        _repl_env_call,
-        out,
-    )
-    out = re.sub(
-        r'\b(?:os\.)+(?:System\.)?getenv\s*\(\s*"([^"]*)"(?:\s*,\s*"[^"]*")?\s*\)',
-        _repl_env_call,
-        out,
-    )
-
-    # Convert Python `var = input()...` into a safe fgets read into a char buffer
-    def _repl_py_input(m: re.Match) -> str:
+    # 1) Replace any leaked Python/Java os.getenv / os.System.getenv calls in C/C++
+    def _repl_leaked_decl_c(m: re.Match) -> str:
         var_name = m.group(1)
-        notes.append(f"Converted round-trip input assignment for '{var_name}' to safe C fgets().")
-        return (
-            f'char {var_name}[256] = ""; '
-            f'if (fgets({var_name}, sizeof({var_name}), stdin)) {{ {var_name}[strcspn({var_name}, "\\n")] = 0; }}'
-        )
+        env_key = _clean_env_key(m.group(2))
+        notes.append(f"Replaced leaked os.getenv() in '{var_name}' with C/C++ getenv(\"{env_key}\").")
+        # Keep the generated expression within the C/C++ parser's supported
+        # grammar. getenv() returns NULL when the variable is unset; callers
+        # should check it before dereferencing the value.
+        return f'const char *{var_name} = getenv("{env_key}");'
 
     out = re.sub(
-        r'^\s*(?:char\s*\*|const\s+char\s*\*|char\s+[A-Za-z_][A-Za-z0-9_]*\[[^\]]*\]|auto|var)?\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*input\s*\([^)]*\)(?:\.[a-zA-Z0-9_]+\([^)]*\))*\s*;?',
-        _repl_py_input,
+        r'\b(?:int|char\s*\*|const\s+char\s*\*|String|std::string|var|auto)\s+([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(?:os\.)+(?:System\.)?getenv\s*\(\s*"([^"]*)"(?:\s*,\s*"[^"]*")?\s*\)\s*;?',
+        _repl_leaked_decl_c,
         out,
-        flags=re.MULTILINE,
+        flags=re.DOTALL,
     )
-
-    # Fix `int var = getenv(...)` -> `const char *var = getenv(...) ? getenv(...) : "";`
-    def _repl_int_getenv(m: re.Match) -> str:
-        var_name, expr = m.group(1), m.group(2).strip()
-        notes.append(f"Fixed pointer/string return type for '{var_name}' from getenv().")
-        return f'const char *{var_name} = ({expr}) ? ({expr}) : "";'
 
     out = re.sub(
-        r'\bint\s+([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(getenv\s*\([^;]+\))\s*;',
-        _repl_int_getenv,
+        r'(?:os\.)+(?:System\.)?getenv\s*\(\s*"([^"]*)"(?:\s*,\s*"[^"]*")?\s*\)',
+        lambda m: f'getenv("{_clean_env_key(m.group(1))}")',
         out,
+        flags=re.DOTALL,
     )
 
-    # Track variables that are assigned strings or passed to fgets/strcpy so they aren't declared as `int`
-    string_vars = set()
-    for m in re.finditer(r'^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*"[^"]*"\s*;', out, flags=re.MULTILINE):
-        string_vars.add(m.group(1))
+    # 2) Ensure variables passed to fgets() or strcpy() are mutable char buffers (not const char* or string literals)
+    mutated_vars = set()
     for m in re.finditer(r"\bfgets\s*\(\s*([A-Za-z_][A-Za-z0-9_]*)", out):
-        string_vars.add(m.group(1))
+        mutated_vars.add(m.group(1))
     for m in re.finditer(r"\bstrcpy\s*\(\s*([A-Za-z_][A-Za-z0-9_]*)", out):
-        string_vars.add(m.group(1))
+        mutated_vars.add(m.group(1))
 
-    for vname in string_vars:
-        # If declared as `int vname = 0;` or `int vname;`, convert to `char vname[256] = "";`
-        int_decl_pat = re.compile(rf"^\s*int\s+{re.escape(vname)}(?:\s*=\s*[^;]+)?\s*;\s*$", flags=re.MULTILINE)
-        if int_decl_pat.search(out):
-            out = int_decl_pat.sub(f'    char {vname}[256] = "";', out)
-            notes.append(f"Normalized '{vname}' from int to char[256] buffer to match string usage.")
-
-        # If declared as `const char* vname = ...;` or `char* vname = ...;`, convert to mutable `char vname[256]`
-        ptr_decl_pat = re.compile(rf"^\s*(?:const\s+char\s*\*|char\s*\*)\s*{re.escape(vname)}\s*=\s*([^;]+)\s*;\s*$", flags=re.MULTILINE)
-        match_ptr = ptr_decl_pat.search(out)
+    for vname in mutated_vars:
+        ptr_pat = re.compile(rf"\b(?:const\s+char\s*\*|char\s*\*)\s*{re.escape(vname)}\s*=\s*([^;]+);")
+        match_ptr = ptr_pat.search(out)
         if match_ptr:
             init_expr = match_ptr.group(1).strip()
             if init_expr in ('""', "''", "NULL", "nullptr"):
-                repl_str = f'    char {vname}[256] = "";'
+                replacement_decl = f'char {vname}[128] = "";'
             else:
-                repl_str = f'    char {vname}[256] = ""; snprintf({vname}, sizeof({vname}), "%s", {init_expr});'
-            out = ptr_decl_pat.sub(repl_str, out, count=1)
-            notes.append(f"Converted '{vname}' pointer to mutable char[256] buffer for safe C I/O.")
+                replacement_decl = f'char {vname}[128] = ""; snprintf({vname}, sizeof({vname}), "%s", {init_expr});'
+            out = ptr_pat.sub(replacement_decl, out, count=1)
+            notes.append(f"Converted '{vname}' to a mutable char[128] buffer for safe fgets/string operations.")
 
-    # Ensure every non-preprocessor, non-brace, non-header statement ends with `;`
-    fixed_lines: List[str] = []
-    for raw_line in out.splitlines():
-        s = raw_line.strip()
-        if (
-            not s
-            or s.startswith("#")
-            or s.startswith("//")
-            or s.startswith("/*")
-            or s.startswith("*")
-            or s in ("{", "}")
-            or s.endswith(";")
-            or s.endswith("{")
-            or s.endswith("}")
-            or s.endswith(":")
-            or re.match(r"^(?:if|else|for|while|switch)\b", s)
-            or re.match(r"^(?:int|void|char|float|double|long|short|unsigned|signed|struct)\s+[A-Za-z_][A-Za-z0-9_]*\s*\([^;]*\)\s*$", s)
-        ):
-            fixed_lines.append(raw_line)
-        else:
-            fixed_lines.append(raw_line.rstrip() + ";")
-            notes.append("Added missing statement terminator ';' for C/C++ compilation.")
-
-    return "\n".join(fixed_lines)
-
-
-def _harden_c_or_cpp(code: str, is_cpp: bool) -> Tuple[str, List[str]]:
-    notes: List[str] = []
-    out = _sanitize_c_roundtrip_lines(code or "", is_cpp=is_cpp, notes=notes)
-
+    # 3) Replace unsafe gets(), strcpy(), printf(var), and hardcoded secrets
     def _repl_gets(m: re.Match) -> str:
         buf = m.group(1).strip()
         notes.append(f"Replaced unsafe gets({buf}) with bounded fgets({buf}, sizeof({buf}), stdin).")
@@ -219,6 +156,7 @@ def _harden_c_or_cpp(code: str, is_cpp: bool) -> Tuple[str, List[str]]:
         flags=re.IGNORECASE,
     )
 
+    # 4) Ensure standard headers and entry point exist
     required_headers = (
         ["#include <cstdio>", "#include <cstring>", "#include <cstdlib>", "#include <iostream>", "#include <string>"]
         if is_cpp
@@ -420,11 +358,14 @@ def _harden_java(code: str) -> Tuple[str, List[str]]:
 
 
 def _verify_local_compiler_syntax(code: str, target_lang: str) -> Dict[str, Any]:
-    """Best-effort syntax/compile check using local toolchain if available."""
+    """Check syntax with the local language toolchain when one is available."""
     if not AIConfig.ENABLE_LOCAL_COMPILER_CHECK:
         return {"checked": False, "status": "skipped"}
 
     lang = (target_lang or "").strip().lower()
+    if not isinstance(code, str) or not code.strip():
+        return {"checked": True, "compiles": False, "error": "Translated output is empty."}
+
     try:
         if lang == "python":
             compile(code, "<translated_python>", "exec")
@@ -440,6 +381,28 @@ def _verify_local_compiler_syntax(code: str, target_lang: str) -> Dict[str, Any]
                 with open(src_path, "w", encoding="utf-8") as f:
                     f.write(code)
                 proc = subprocess.run([compiler, "-fsyntax-only", src_path], capture_output=True, text=True, timeout=5)
+                return {
+                    "checked": True,
+                    "compiles": proc.returncode == 0,
+                    "tool": os.path.basename(compiler),
+                    "stderr": (proc.stderr or "").strip()[:300],
+                }
+        if lang == "java":
+            compiler = shutil.which("javac")
+            if not compiler:
+                return {"checked": False, "status": "compiler_not_installed"}
+            class_match = re.search(r"\bpublic\s+(?:final\s+)?class\s+([A-Za-z_$][A-Za-z0-9_$]*)", code)
+            source_name = f"{class_match.group(1) if class_match else 'Main'}.java"
+            with tempfile.TemporaryDirectory() as tmpdir:
+                src_path = os.path.join(tmpdir, source_name)
+                with open(src_path, "w", encoding="utf-8") as f:
+                    f.write(code)
+                proc = subprocess.run(
+                    [compiler, "-d", tmpdir, src_path],
+                    capture_output=True,
+                    text=True,
+                    timeout=10,
+                )
                 return {
                     "checked": True,
                     "compiles": proc.returncode == 0,
@@ -466,6 +429,7 @@ def harden_translations(
 
     hardened_map: Dict[str, Any] = {}
     summary_items: List[Dict[str, Any]] = []
+    verified_targets = 0
 
     for target_name, raw_entry in translations.items():
         orig_code = (
@@ -488,22 +452,38 @@ def harden_translations(
         else:
             clean_code, notes = orig_code, []
 
-        _, after_profile = _evaluate_code_risk(clean_code, target_name)
         compile_check = _verify_local_compiler_syntax(clean_code, target_name)
+        if compile_check.get("checked") is True and compile_check.get("compiles") is False:
+            from .code_translator import repair_translation
+
+            repaired_code = repair_translation(clean_code, target_name, compile_check)
+            if repaired_code:
+                clean_code = repaired_code
+                notes.append("AI repaired the translated code after the local compiler rejected it.")
+                compile_check = _verify_local_compiler_syntax(clean_code, target_name)
+
+        _, after_profile = _evaluate_code_risk(clean_code, target_name)
 
         baseline_score = max(source_score, int(before_profile.get("score", 0)))
         after_score = int(after_profile.get("score", 0))
         reduction = max(0, baseline_score - after_score)
 
+        is_verified = compile_check.get("checked") is True and compile_check.get("compiles") is True
+        verified_targets += int(is_verified)
+        suggestions = notes or ["No specific hardening changes were suggested."]
+        if not is_verified:
+            suggestions.append("Output has not been verified by a successful local syntax/compiler check.")
+
         hardened_map[target_name] = {
             "code": clean_code,
             "original_code": orig_code,
-            "ai_suggestions": notes or ["Verified translated structure and safe API usage."],
+            "ai_suggestions": suggestions,
             "risk_before": baseline_score,
             "risk_after": after_score,
             "risk_reduction": reduction,
             "hardened_risk_profile": after_profile,
             "compiler_check": compile_check,
+            "verified": is_verified,
         }
 
         summary_items.append(
@@ -514,6 +494,7 @@ def harden_translations(
                 "risk_reduction": reduction,
                 "suggestions_count": len(notes),
                 "compiler_check": compile_check,
+                "verified": is_verified,
             }
         )
 
@@ -521,5 +502,7 @@ def harden_translations(
         "source_language": source_language,
         "source_risk_score": source_score,
         "targets_hardened": len(hardened_map),
+        "targets_verified": verified_targets,
+        "targets_unverified": len(hardened_map) - verified_targets,
         "targets": summary_items,
     }
