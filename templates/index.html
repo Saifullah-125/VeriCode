@@ -77,6 +77,32 @@ mark{background:var(--a1);color:#06101a;border-radius:4px;padding:0 3px;box-shad
 #narr{min-height:2.7em;margin:12px 0 8px;padding:8px 12px;border-radius:10px;background:color-mix(in srgb,var(--a1) 12%,transparent);border:1px solid var(--line)}
 #progw{height:4px;background:var(--line);border-radius:3px}#prog{height:100%;width:0;background:linear-gradient(90deg,var(--a1),var(--a2));transition:width .25s}.bad{color:var(--hi)}
 .tag-fn{color:var(--a1);font-weight:700}
+/* --- enhancement: detailed findings, recommendations, before/after --- */
+:root{--crit:#c8102e}
+#blog .CRITICAL{color:#ff1a40;text-shadow:0 0 14px #ff1a40;font-weight:700}
+.cwe{font:600 .72rem 'JetBrains Mono',monospace;padding:2px 8px;border-radius:99px;border:1px solid var(--a2);color:var(--a2);text-decoration:none}
+.cwe:hover{background:color-mix(in srgb,var(--a2) 18%,transparent)}
+.dgrid{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin:10px 0 4px}@media(max-width:800px){.dgrid{grid-template-columns:1fr}}
+.dbox{padding:9px 12px;border-radius:10px;background:color-mix(in srgb,var(--bg) 55%,transparent);border:1px solid var(--line);font-size:.86rem}
+.dbox b{display:block;font-size:.74rem;text-transform:uppercase;letter-spacing:.06em;color:var(--mut);margin-bottom:3px}
+.dbox.imp{border-left:3px solid var(--hi)}.dbox.why{border-left:3px solid var(--med)}
+details.sfx{margin:10px 0 0;font:inherit}details.sfx>summary{font-weight:700;font-size:.86rem}
+pre.cmp{margin:0;max-height:260px;white-space:pre}
+details.sfx .split>div,.cmpcol{min-width:0}
+pre.cmp.old{border-color:color-mix(in srgb,var(--hi) 55%,transparent);background:color-mix(in srgb,var(--hi) 8%,transparent)}
+pre.cmp.new{border-color:color-mix(in srgb,var(--a1) 55%,transparent);background:color-mix(in srgb,var(--a1) 8%,transparent)}
+.why-score{margin:10px 0 0;padding:8px 12px;border-radius:10px;background:color-mix(in srgb,var(--bg) 55%,transparent);border:1px solid var(--line);font-size:.82rem;color:var(--mut)}
+.why-score li{margin:2px 0 2px 16px}
+.bandbar{display:flex;height:8px;border-radius:99px;overflow:hidden;margin:10px 0 2px;position:relative}
+.bandbar i{display:block;height:100%}.bandbar .mk{position:absolute;top:-4px;width:3px;height:16px;background:var(--fg);border-radius:2px}
+.bandlab{display:flex;justify-content:space-between;font-size:.68rem;color:var(--mut)}
+.rec{border-left:4px solid var(--a2)}
+.rec ul{margin:6px 0 0 18px;font-size:.86rem}.rec .src{font:.78rem 'JetBrains Mono',monospace;color:var(--mut);margin:6px 0}
+.cmpgrid{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin-top:12px}@media(max-width:900px){.cmpgrid{grid-template-columns:1fr 1fr}}
+.cmpcol{padding:12px;border-radius:12px;background:var(--card);border:1px solid var(--line);border-top:4px solid var(--c)}
+.cmpcol h4{display:flex;justify-content:space-between;margin-bottom:6px}.cmpcol h4 big{font-size:1.5rem;color:var(--c)}
+.cmpi{font-size:.8rem;padding:5px 0;border-top:1px dashed var(--line)}
+#cmpEd{min-height:300px}
 {% endblock %}
 {% block content %}
 <h1 class="hero" id="hero">VeriCode</h1>
@@ -199,7 +225,7 @@ async function breach(d){if(!$('#fx').checked)return;
  o.classList.add('on');L.innerHTML='';T.textContent='SCANNING SOURCE';$('#bbar').style.width='0';rain(true);
  for(let p=0;p<=100&&!skip;p+=4){$('#bbar').style.width=p+'%';if(p%20===0)sfx.tick();await sl(35)}
  T.textContent=f.length?'THREATS DETECTED':'ALL CLEAR';
- for(const x of f.slice(0,8)){if(skip)break;L.innerHTML+=`<div class="${x.severity}">[!] line ${x.line} &nbsp; ${esc(x.lexeme||x.title)} &nbsp; ${esc(x.severity)}</div>`;sfx.beep(x.severity==='HIGH'?440:660);o.classList.remove('shake');void o.offsetWidth;o.classList.add('shake');if(x.severity==='HIGH')alarm();await sl(430)}
+ for(const x of f.slice(0,8)){if(skip)break;L.innerHTML+=`<div class="${x.severity}">[!] line ${x.line} &nbsp; ${esc(x.lexeme||x.title)} &nbsp; ${esc(x.severity)}</div>`;sfx.beep(x.severity==='HIGH'||x.severity==='CRITICAL'?440:660);o.classList.remove('shake');void o.offsetWidth;o.classList.add('shake');if(x.severity==='HIGH'||x.severity==='CRITICAL')alarm();await sl(430)}
  T.textContent='RISK '+rp.level+' '+rp.score+'/100';f.length?sfx.siren():sfx.chime();if(!skip)await sl(1900);
  o.classList.remove('on');rain(false)}
 function showErr(m,stage){$('#err').innerHTML=`<div class="msg error">${stage?'<b>'+esc(stage)+':</b> ':''}${esc(m)}</div>`}
@@ -229,19 +255,38 @@ function render(d,srcCode,shouldScroll=true){
  $('#gauge').innerHTML=`<div class="ring"><svg width="150" height="150"><circle class="bgc" cx="75" cy="75" r="62"/><circle class="fg" cx="75" cy="75" r="62" stroke="${col}" stroke-dasharray="${C}" stroke-dashoffset="${C}"/></svg><b id="num">0</b></div>
  <div style="flex:1;min-width:240px"><h2>${esc(rp.level)} risk <small style="color:var(--mut);font-weight:400">${esc(d.language||'')}</small></h2>
  <p style="color:var(--mut);margin:6px 0 12px">${esc(rp.summary||'')}</p>
- <span class="pill" style="background:var(--hi)">High ${rp.counts?.HIGH||0}</span> <span class="pill" style="background:var(--med)">Medium ${rp.counts?.MEDIUM||0}</span> <span class="pill" style="background:var(--lo)">Total ${(d.findings||[]).length}</span>
+ ${riskPills(rp,(d.findings||[]).length)}
+ ${bandBar(rp)}
+ ${whyScore(rp)}
  <div class="row"><button class="btn" id="pdf">Download PDF report</button></div></div>`;
  requestAnimationFrame(()=>requestAnimationFrame(()=>{$('.ring .fg').style.strokeDashoffset=C*(1-rp.score/100)}));
  let n=0;const t=setInterval(()=>{n+=Math.max(1,rp.score/40);if(n>=rp.score){n=rp.score;clearInterval(t)}$('#num').textContent=Math.round(n)},30);
  $('#pdf').onclick=pdf;
  buildTabs(d,srcCode);
  if(shouldScroll)$('#res').scrollIntoView({behavior:'smooth'})}
+const SEVC={CRITICAL:'--crit',HIGH:'--hi',MEDIUM:'--med',LOW:'--lo'};
+const sevVar=s=>`var(${SEVC[String(s).toUpperCase()]||'--lo'})`;
+function riskPills(rp,total){
+ const c=rp.severity_counts||{CRITICAL:rp.counts?.CRITICAL||0,HIGH:(rp.counts?.HIGH||0)-(rp.counts?.CRITICAL||0),MEDIUM:rp.counts?.MEDIUM||0,LOW:rp.counts?.LOW||0};
+ return ['CRITICAL','HIGH','MEDIUM','LOW'].map(k=>`<span class="pill" style="background:${sevVar(k)};opacity:${c[k]?1:.45}">${k[0]+k.slice(1).toLowerCase()} ${c[k]||0}</span>`).join(' ')+` <span class="pill" style="background:var(--a2)">Total ${total}</span>`}
+function bandBar(rp){
+ const bands=[['LOW',1,19],['MEDIUM',20,44],['HIGH',45,74],['CRITICAL',75,100]];
+ return `<div class="bandbar">${bands.map(([k,lo,hi])=>`<i style="width:${hi-lo+1}%;background:${sevVar(k)};opacity:${rp.level===k?1:.35}"></i>`).join('')}<span class="mk" style="left:calc(${Math.min(99,rp.score)}% - 1px)"></span></div><div class="bandlab"><span>0 Clean</span><span>20 Medium</span><span>45 High</span><span>75 Critical</span><span>100</span></div>`}
+function whyScore(rp){
+ if(!rp.explanation||!rp.explanation.length)return '';
+ return `<div class="why-score"><b style="color:var(--fg)">Why this score?</b><ul>${rp.explanation.map(e=>`<li>${esc(e)}</li>`).join('')}</ul></div>`}
+function secureFixHtml(f,i){
+ const s=f.secure_fix;if(!s)return '';
+ return `<details class="sfx"><summary>Secure code suggestion</summary><div class="split" style="margin-top:8px"><div><div class="lab">Original code · line ${esc(s.line)}</div><pre class="cmp old">${esc(s.original_code)}</pre></div><div><div class="lab">Suggested secure code</div><pre class="cmp new">${esc(s.suggested_code)}</pre></div></div>
+ <div class="tr-notes"><b>Why this is safer:</b> ${esc(s.explanation||'')}</div>
+ <div class="row" style="margin:6px 0 0"><button class="btn" data-copyfix="${i}">Copy suggestion</button><button class="btn" data-applyfix="${i}">Try it in Before vs After</button><small style="color:var(--mut)">Your code is never changed automatically.</small></div></details>`}
 function fin(a,aiSug){
- const sc={HIGH:'--hi',MEDIUM:'--med'};
  const baseHtml=!a.length
   ?'<div class="card">No security problems found. Nice and clean.</div>'
-  :a.map((f,i)=>`<div class="fi" style="border-left-color:var(${sc[f.severity]||'--lo'});animation-delay:${i*70}ms"><h4><span class="pill" style="background:var(${sc[f.severity]||'--lo'})">${esc(f.severity)}</span>${esc(f.title)}<small style="color:var(--mut)">${esc(f.rule_id)} · line ${esc(f.line)}</small></h4>
- <code class="lex">${esc(f.lexeme||'N/A')}</code><div class="ev"><code>${esc(f.evidence||'')}</code></div><div>${esc(f.description||'')}</div><div class="fix"><b>Fix:</b> ${esc(f.recommendation||'')}</div></div>`).join('');
+  :a.map((f,i)=>`<div class="fi" style="border-left-color:${sevVar(f.severity)};animation-delay:${i*70}ms"><h4><span class="pill" style="background:${sevVar(f.severity)}">${esc(f.severity)}</span>${esc(f.vuln_name||f.title)}<small style="color:var(--mut)">${esc(f.rule_id)} · line ${esc(f.line)}</small>${f.cwe?`<a class="cwe" href="${esc(f.cwe_url)}" target="_blank" rel="noopener noreferrer" title="${esc(f.cwe_name||'')}">${esc(f.cwe)}</a>`:''}</h4>
+ <code class="lex">${esc(f.lexeme||'N/A')}</code><div class="ev"><code>${esc(f.evidence||'')}</code></div>
+ <div class="dgrid"><div class="dbox why"><b>Why it is vulnerable</b>${esc(f.why||f.description||'')}</div><div class="dbox imp"><b>Potential impact</b>${esc(f.impact||'')}</div></div>
+ <div class="fix"><b>Recommended solution:</b> ${esc(f.solution||f.recommendation||'')}</div>${secureFixHtml(f,i)}</div>`).join('');
  const alts=(aiSug&&aiSug.alternatives)||[];
  if(!alts.length)return baseHtml;
  const aiHtml=`<div class="ai-box"><h4 style="margin-bottom:6px">AI Agent Safe Alternatives <small style="color:var(--mut);font-weight:400">(${esc(aiSug.mode||'agent')})</small></h4>`+
@@ -397,13 +442,15 @@ function buildTabs(d,srcCode){const ed=curEditor(), code=typeof srcCode==='strin
  const uniqueSymbols=collectSymbols(d);
  const treeData=buildSyntaxTreeData(d,code);
  TT=[{n:'Findings',h:fin(d.findings||[],d.ai_suggestions)}];
+ if(d.security_recommendations)TT.push({n:'Security Recommendations ('+d.security_recommendations.length+')',h:recHtml(d.security_recommendations,d.findings||[])});
+ TT.push({n:'Before vs After',h:cmpHtml(code)});
  if(d.tokens)TT.push({n:'Tokens ('+d.tokens.length+')',h:'<div class="split"><div><div class="lab">Source code being scanned</div><div class="out-code"><div class="gutter" id="srcg">1</div><pre id="srcv"></pre></div></div><div><div class="lab">Tokens found</div><div class="card wrap" id="tkw"><table><thead><tr><th>#</th><th>Type</th><th>Value</th><th>Line</th></tr></thead><tbody id="tkb"></tbody></table></div></div></div>',r:()=>runTokens(d.tokens,code)});
  if(treeData&&Object.keys(treeData).length)TT.push({n:'Syntax tree',h:'<div class="card wrap" id="ast"></div>',r:()=>runTree(treeData)});
  if(uniqueSymbols.length||d.symbols)TT.push({n:'Symbols ('+uniqueSymbols.length+')',h:'<div class="card wrap"><table><thead><tr><th>#</th><th>Symbol</th><th>Kind</th><th>Type</th><th>Scope</th><th>Lines</th><th>Initialized</th><th>Details</th></tr></thead><tbody id="smb"></tbody></table></div>',r:()=>runSyms(uniqueSymbols)});
  if(d.translations)TT.push({n:'Translations',h:'<div id="trn"></div>',r:()=>runTrans(d.translations)});
  $('#tabs').innerHTML=TT.map((t,k)=>`<button class="btn tab" data-i="${k}">${esc(t.n)}</button>`).join('');
  $('#panes').innerHTML=TT.map((t,k)=>`<div class="pane">${t.h}</div>`).join('');
- document.querySelectorAll('.tab').forEach(b=>b.onclick=()=>show(+b.dataset.i));show(0)}
+ document.querySelectorAll('.tab').forEach(b=>b.onclick=()=>show(+b.dataset.i));bindCompare(code);show(0)}
 function show(k){cur=k;stop();document.querySelectorAll('.tab,.pane').forEach(x=>x.classList.remove('on'));document.querySelectorAll('.tab')[k].classList.add('on');document.querySelectorAll('.pane')[k].classList.add('on');
  const t=TT[k];if(!t.r){narr('Pick Tokens, Syntax tree, Symbols or Translations to watch each compiler phase run.',0,1);return}
  if(t.done){narr('This phase is already built and stays here until you press Clear. Press Replay to watch it again.',1,1);return}
@@ -457,6 +504,61 @@ function runTrans(t){const el=$('#trn'),E=Object.entries(t);if(!TT[cur].pos)el.i
   el.appendChild(h);const pre=h.querySelector('pre'),gut=h.querySelector('.gutter');pre.onscroll=()=>{gut.scrollTop=pre.scrollTop};
   narr(`Step ${k+1}/${n}: the transcompiler + AI agent writes hardened <b>${esc(name)}</b> code.`,k+1,n);
   for(let q=0;q<s.length&&!skip;q+=4){const curTxt=s.slice(0,q+4);pre.textContent=curTxt;gut.textContent=lineNums(curTxt);if(q%16===0)tk();await wait(10)}pre.textContent=s;gut.textContent=lineNums(s)},900,'translation')}
+function recHtml(recs,findings){
+ if(!recs.length)return `<div class="card">${findings.length?'No extra recommendations for these findings.':'No security weaknesses were found in this code, so there are no recommendations.'}</div>`;
+ return `<p class="lab">Based only on what was found in your code. Highest priority first.</p>`+recs.map((r,i)=>`<div class="fi rec" style="border-left-color:${r.priority==='INFO'?'var(--a2)':sevVar(r.priority)};animation-delay:${i*70}ms"><h4><span class="pill" style="background:${r.priority==='INFO'?'var(--a2)':sevVar(r.priority)}">${esc(r.priority)}</span>${esc(r.title)}</h4>
+ <div style="color:var(--mut);font-size:.88rem">${esc(r.why)}</div>
+ <div class="src">${r.based_on.map(t=>`line ${esc(t.line)}: ${esc(t.reason)}`).join('<br>')}</div>
+ <b style="font-size:.84rem">What to do</b><ul>${r.actions.map(x=>`<li>${esc(x)}</li>`).join('')}</ul></div>`).join('')}
+const cmpDraft={};let lastCode='';
+function cmpHtml(code){
+ return `<p class="lab">Fix your code on the right (or use “Try it in Before vs After” on a finding), then compare. Both versions are analyzed by the same engine. Your main editor is not changed.</p>
+ <div class="split"><div><div class="lab">Original code (as analyzed)</div><div class="out-code"><div class="gutter">${esc(lineNums(code))}</div><pre style="max-height:300px">${esc(code)}</pre></div></div>
+ <div><div class="lab">Corrected code (editable)</div><div class="ed-box on" style="display:flex"><div class="gutter" id="cmpG">1</div><textarea id="cmpEd" class="on" style="display:block" spellcheck="false"></textarea></div></div></div>
+ <div class="row"><button class="btn" id="cmpReset">Reset to original</button><div class="sp"></div><button class="btn main" id="cmpGo"><span class="spin"></span>Compare security</button></div>
+ <div id="cmpMsg"></div><div id="cmpOut"></div>`}
+function bindCompare(code){
+ lastCode=code;const ed=$('#cmpEd');if(!ed)return;const g=$('#cmpG');
+ const dr=cmpDraft[lang];ed.value=dr&&dr.base===code?dr.text:code;
+ const sync=()=>{g.textContent=lineNums(ed.value);g.scrollTop=ed.scrollTop;cmpDraft[lang]={base:code,text:ed.value}};
+ ed.oninput=sync;ed.onscroll=()=>{g.scrollTop=ed.scrollTop};sync();
+ $('#cmpReset').onclick=()=>{ed.value=code;sync();$('#cmpOut').innerHTML='';$('#cmpMsg').innerHTML=''};
+ $('#cmpGo').onclick=()=>runCompare(code,ed.value)}
+async function runCompare(orig,fixed){
+ const b=$('#cmpGo'),out=$('#cmpOut'),msg=$('#cmpMsg');msg.innerHTML='';
+ if(!fixed.trim())return msg.innerHTML='<div class="msg error">Corrected code is empty.</div>';
+ if(fixed===orig)msg.innerHTML='<div class="msg">The corrected code is identical to the original, so nothing will change. Edit it first.</div>';
+ b.classList.add('busy');
+ try{const r=await fetch('/compare',{method:'POST',headers:{'Content-Type':'application/json','X-CSRF-Token':document.querySelector('meta[name="csrf-token"]').content},body:JSON.stringify({language:lang,original_code:orig,corrected_code:fixed})});
+  if(r.redirected||r.status===401){location.href='/login';return}
+  const d=await r.json();
+  if(!d.success){out.innerHTML='';msg.innerHTML=`<div class="msg error">${d.stage?'<b>'+esc(d.stage)+':</b> ':''}${esc((d.errors||['Comparison failed.']).join(' | '))}</div>`;return}
+  out.innerHTML=renderCompare(d);out.scrollIntoView({behavior:'smooth',block:'nearest'})}
+ catch(e){msg.innerHTML='<div class="msg error">Could not reach the server. Is it still running?</div>'}
+ finally{b.classList.remove('busy')}}
+function renderCompare(d){
+ const rb=d.risk_before,ra=d.risk_after,ch=d.score_change;
+ const item=x=>`<div class="cmpi"><span class="pill" style="background:${sevVar(x.severity)};font-size:.66rem">${esc(x.severity)}</span> ${esc(x.name)}<br><span style="color:var(--mut)">line ${x.line_before!==undefined&&x.line_before!==x.line?esc(x.line_before)+' → '+esc(x.line):esc(x.line)}${x.cwe?' · '+esc(x.cwe):''}</span></div>`;
+ const col=(t,c,arr,empty)=>`<div class="cmpcol" style="--c:${c}"><h4><span>${t}</span><big>${arr.length}</big></h4>${arr.length?arr.map(item).join(''):`<div class="cmpi" style="color:var(--mut)">${empty}</div>`}</div>`;
+ const pillFor=rp=>`<span class="pill" style="background:${rp.pdf_color}">${esc(rp.level)} · ${esc(rp.score)}/100</span>`;
+ const trend=ch<0?`<span class="pill" style="background:var(--a1);color:#06101a">${ch} points (${esc(d.risk_reduction_percent)}% lower)</span>`:ch>0?`<span class="pill" style="background:var(--hi)">+${ch} points (riskier)</span>`:`<span class="pill" style="background:var(--mut)">No change</span>`;
+ return `<div class="card" style="margin-top:14px"><h3 style="margin-bottom:8px">Security improvement</h3>
+ <div class="row" style="margin:0">Before ${pillFor(rb)} <b>→</b> After ${pillFor(ra)} ${trend}</div>
+ <p style="margin:10px 0 0">${esc(d.verdict)}</p>
+ <div class="cmpgrid">${col('Previously detected','var(--a2)',d.previous,'Nothing was detected in the original.')}${col('Resolved','var(--a1)',d.resolved,'No issues resolved yet.')}${col('Remaining','var(--med)',d.remaining,'No issues remain.')}${col('Newly introduced','var(--hi)',d.new,'No new issues. Good.')}</div>
+ ${whyScore(ra).replace('Why this score?','Why the new score?')}</div>`}
+$('#panes').addEventListener('click',async e=>{
+ const cp=e.target.closest('[data-copyfix]'),ap=e.target.closest('[data-applyfix]');if(!cp&&!ap||!last)return;
+ const f=(last.findings||[])[+(cp||ap).dataset[cp?'copyfix':'applyfix']];if(!f||!f.secure_fix)return;
+ const fx=f.secure_fix;
+ if(cp){try{await navigator.clipboard.writeText(fx.suggested_code);cp.textContent='Copied'}catch(_){cp.textContent='Copy failed'}setTimeout(()=>cp.textContent='Copy suggestion',1500);return}
+ const k=TT.findIndex(t=>t.n==='Before vs After');if(k<0)return;show(k);
+ const ed=$('#cmpEd'),srcLine=(lastCode.split('\n')[fx.line-1]||''),L=ed.value.split('\n');
+ let idx=L[fx.line-1]===srcLine?fx.line-1:L.indexOf(srcLine);
+ if(idx<0||!srcLine.trim()){$('#cmpMsg').innerHTML=`<div class="msg">Line ${esc(fx.line)} has already been changed in the corrected code.</div>`;return}
+ L.splice(idx,1,...fx.suggested_code.split('\n'));ed.value=L.join('\n');ed.dispatchEvent(new Event('input'));
+ $('#cmpMsg').innerHTML=`<div class="msg success">Suggestion for line ${esc(fx.line)} placed in the corrected code. Review it, then press Compare security.</div>`;
+ ed.focus();ed.scrollTop=Math.max(0,idx*20-60)});
 async function pdf(){const r=await fetch('/export-pdf',{method:'POST',headers:{'Content-Type':'application/json','X-CSRF-Token':document.querySelector('meta[name="csrf-token"]').content},body:JSON.stringify({findings:last.findings,language:last.language,risk_profile:last.risk_profile})});
  const u=URL.createObjectURL(await r.blob()),a=document.createElement('a');a.href=u;a.download=`secure_compiler_${last.language}_audit.pdf`;a.click();URL.revokeObjectURL(u)}
 </script>

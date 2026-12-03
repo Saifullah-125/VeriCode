@@ -58,8 +58,45 @@ def merge_and_deduplicate_findings(
     return merged
 
 
+# Score bands. The level is always read from the final score, so a score and
+# its label can never disagree.
+RISK_BANDS = [
+    # (level, min_score, max_score, colour)
+    ("CRITICAL", 75, 100, "#DC2626"),
+    ("HIGH", 45, 74, "#EF4444"),
+    ("MEDIUM", 20, 44, "#F59E0B"),
+    ("LOW", 1, 19, "#3B82F6"),
+]
+
+# The most severe finding sets the lowest and highest score allowed:
+#   - floor:   one HIGH issue can never be reported as "Low risk"
+#   - ceiling: any number of LOW issues can never be reported as "High risk"
+SEVERITY_SCORE_LIMITS = {
+    "CRITICAL": (75, 100),
+    "HIGH": (45, 100),
+    "MEDIUM": (20, 74),
+    "LOW": (1, 44),
+}
+
+
+def _band_for_score(score: int):
+    for level, lo, hi, colour in RISK_BANDS:
+        if lo <= score <= hi:
+            return level, lo, hi, colour
+    return "CLEAN", 0, 0, "#10B981"
+
+
 def calculate_risk_profile(findings: List[Dict[str, Any]]) -> Dict[str, Any]:
-    """Calculate deterministic 0-100 risk score and tier metadata from deduplicated findings."""
+    """Calculate a deterministic 0-100 risk score, its category, and why it was assigned.
+
+    Scoring logic (same input always gives the same score):
+      1. Every finding adds a fixed weight for its severity
+         (CRITICAL 35, HIGH 25, MEDIUM 12, LOW 5).
+      2. The total is clamped to the range allowed by the most severe finding
+         (see SEVERITY_SCORE_LIMITS) and to 100.
+      3. The category comes from the score band:
+         CRITICAL 75-100, HIGH 45-74, MEDIUM 20-44, LOW 1-19, CLEAN 0.
+    """
     counts = {"CRITICAL": 0, "HIGH": 0, "MEDIUM": 0, "LOW": 0}
     raw_score = 0
 
@@ -70,29 +107,52 @@ def calculate_risk_profile(findings: List[Dict[str, Any]]) -> Dict[str, Any]:
         counts[sev] += 1
         raw_score += SEVERITY_WEIGHTS.get(sev, 5)
 
-    score = min(100, raw_score)
     total = len(findings or [])
     high_plus = counts["CRITICAL"] + counts["HIGH"]
+    worst = next((s for s in ("CRITICAL", "HIGH", "MEDIUM", "LOW") if counts[s]), None)
 
-    if score == 0:
-        level = "CLEAN"
-        pdf_color = "#10B981"
-        summary = "No security vulnerabilities or exposed secrets were detected."
-    elif score >= 75 or counts["CRITICAL"] > 0:
-        level = "CRITICAL"
-        pdf_color = "#DC2626"
-        summary = f"Critical exposure detected ({high_plus} high/critical issues). Immediate remediation required."
-    elif score >= 45 or counts["HIGH"] > 0:
-        level = "HIGH"
-        pdf_color = "#EF4444"
-        summary = f"High-risk security issues detected ({counts['HIGH']} high, {counts['MEDIUM']} medium)."
-    elif score >= 20:
-        level = "MODERATE"
-        pdf_color = "#F59E0B"
-        summary = f"Moderate security weaknesses detected ({total} total findings)."
+    explanation: List[str] = []
+    breakdown: List[Dict[str, Any]] = []
+    for sev in ("CRITICAL", "HIGH", "MEDIUM", "LOW"):
+        if counts[sev]:
+            pts = counts[sev] * SEVERITY_WEIGHTS[sev]
+            breakdown.append({"severity": sev, "count": counts[sev], "weight": SEVERITY_WEIGHTS[sev], "points": pts})
+            explanation.append(
+                f"{counts[sev]} {sev.title()} issue{'s' if counts[sev] != 1 else ''} × {SEVERITY_WEIGHTS[sev]} points = {pts}"
+            )
+
+    if worst is None:
+        score = 0
+        explanation.append("No vulnerabilities or exposed secrets were found, so the score is 0.")
     else:
-        level = "LOW"
-        pdf_color = "#3B82F6"
+        floor, ceiling = SEVERITY_SCORE_LIMITS[worst]
+        score = max(floor, min(raw_score, ceiling, 100))
+        explanation.append(f"Weighted total = {raw_score} points.")
+        if score > raw_score:
+            explanation.append(
+                f"The most severe issue is {worst.title()}, so the score is raised to at least {floor}."
+            )
+        elif score < raw_score:
+            if ceiling < 100:
+                explanation.append(
+                    f"The most severe issue is only {worst.title()}, so the score is capped at {ceiling}."
+                )
+            else:
+                explanation.append("The score is capped at the maximum of 100.")
+
+    level, band_lo, band_hi, pdf_color = _band_for_score(score)
+    if level != "CLEAN":
+        explanation.append(f"A score of {score} falls in the {level.title()} band ({band_lo}–{band_hi}).")
+
+    if level == "CLEAN":
+        summary = "No security vulnerabilities or exposed secrets were detected."
+    elif level == "CRITICAL":
+        summary = f"Critical exposure detected ({high_plus} high/critical issues). Immediate remediation required."
+    elif level == "HIGH":
+        summary = f"High-risk security issues detected ({high_plus} high/critical, {counts['MEDIUM']} medium)."
+    elif level == "MEDIUM":
+        summary = f"Medium-risk security weaknesses detected ({total} total findings)."
+    else:
         summary = f"Low-severity advisory findings detected ({total} total)."
 
     ui_counts = {
@@ -108,5 +168,10 @@ def calculate_risk_profile(findings: List[Dict[str, Any]]) -> Dict[str, Any]:
         "pdf_color": pdf_color,
         "summary": summary,
         "counts": ui_counts,
+        "severity_counts": dict(counts),
         "total_findings": total,
+        "raw_points": raw_score,
+        "breakdown": breakdown,
+        "explanation": explanation,
+        "bands": [{"level": b[0], "min": b[1], "max": b[2]} for b in RISK_BANDS],
     }

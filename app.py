@@ -25,6 +25,11 @@ from auth import init_db, User, validate_password
 
 from security.secrets.value_re_analyzer import analyze_values_with_re
 from security.risk_evaluator import merge_and_deduplicate_findings, calculate_risk_profile
+from security.vulnerability_insights import (
+    enrich_findings,
+    build_security_recommendations,
+    compare_analyses,
+)
 
 from ai_agent import generate_remediation_suggestions, harden_translations
 
@@ -327,6 +332,11 @@ def analyze():
             re_findings,
         )
         result["risk_profile"] = calculate_risk_profile(result["findings"])
+        # Detailed analysis (CWE, why, impact, secure code) + code-specific recommendations.
+        result["findings"] = enrich_findings(result["findings"], code, normalized_lang)
+        result["security_recommendations"] = build_security_recommendations(
+            result["findings"], code, normalized_lang
+        )
 
         result["ai_suggestions"] = generate_remediation_suggestions(
             code,
@@ -347,6 +357,61 @@ def analyze():
             "snapshot_id": snapshot_id,
         }
     return jsonify(result)
+
+
+def collect_findings(code, language):
+    """Run the normal analysis pipeline and return (result, enriched findings).
+
+    Uses the same engines and merge/dedup step as /analyze so both versions in a
+    before/after comparison are judged by identical rules.
+    """
+    result = run_pipeline(code, language=language)
+    if not result.get("success"):
+        return result, None
+    merged = merge_and_deduplicate_findings(
+        result.get("findings", []),
+        analyze_values_with_re(code, result.get("language", "General")),
+    )
+    return result, enrich_findings(merged, code, language)
+
+
+@app.route('/compare', methods=['POST'])
+@login_required
+def compare():
+    data = request.get_json(silent=True) or {}
+    normalized_lang = normalize_language(data.get('language'))
+    if not normalized_lang:
+        return jsonify({
+            "success": False,
+            "errors": ["Please select a valid target programming language (C, C++, Python, or Java) first."]
+        }), 400
+
+    original = data.get('original_code')
+    corrected = data.get('corrected_code')
+    for label, src in (("Original", original), ("Corrected", corrected)):
+        if not isinstance(src, str) or not src.strip():
+            return jsonify({"success": False, "errors": [f"{label} code is empty."]}), 400
+
+    before_res, before_findings = collect_findings(original, normalized_lang)
+    if before_findings is None:
+        return jsonify({
+            "success": False,
+            "stage": f"Original code – {before_res.get('stage', 'Analysis')}",
+            "errors": before_res.get("errors", ["Original code could not be analyzed."]),
+        }), 400
+    after_res, after_findings = collect_findings(corrected, normalized_lang)
+    if after_findings is None:
+        return jsonify({
+            "success": False,
+            "stage": f"Corrected code – {after_res.get('stage', 'Analysis')}",
+            "errors": after_res.get("errors", ["Corrected code could not be analyzed."]),
+        }), 400
+
+    comparison = compare_analyses(before_findings, after_findings)
+    comparison["success"] = True
+    comparison["language"] = before_res.get("language")
+    comparison["after_findings"] = after_findings
+    return jsonify(comparison)
 
 
 @app.route('/export-pdf', methods=['POST'])
@@ -388,6 +453,10 @@ def export_pdf():
         ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'),
     ]))
     story.append(banner_table)
+    if risk.get('explanation'):
+        expl_style = ParagraphStyle('RiskExpl', parent=styles['Normal'], fontSize=8, textColor=colors.HexColor('#475569'))
+        story.append(Spacer(1, 6))
+        story.append(Paragraph("<b>Why this score:</b> " + " ".join(_x(str(e)) for e in risk['explanation']), expl_style))
     story.append(Spacer(1, 15))
 
     heading2 = ParagraphStyle('SectionHeading', parent=styles['Heading2'], fontSize=12, textColor=colors.HexColor('#1E293B'), spaceBefore=6, spaceAfter=6)
@@ -404,13 +473,15 @@ def export_pdf():
     else:
         table_data = [["Rule ID", "Sev.", "Line", "Vulnerable Lexeme", "Weak Point & Solution"]]
         for f in findings:
-            sev_color = "#DC2626" if f['severity'] == "HIGH" else ("#D97706" if f['severity'] == "MEDIUM" else "#2563EB")
+            sev_color = "#DC2626" if f['severity'] in ("CRITICAL", "HIGH") else ("#D97706" if f['severity'] == "MEDIUM" else "#2563EB")
+            cwe_txt = f" &nbsp;<font size=7 color='#7C3AED'>{_x(str(f['cwe']))}</font>" if f.get('cwe') else ""
+            why_txt = f"<br/><font size=7><b>Why:</b> {_x(str(f['why']))}</font>" if f.get('why') else ""
             table_data.append([
                 f['rule_id'],
                 Paragraph(f"<font color='{sev_color}'><b>{f['severity']}</b></font>", styles['Normal']),
                 str(f['line']),
                 Paragraph(f"<font face='Courier' size=8 color='#B91C1C'><b>{_x(str(f.get('lexeme', 'N/A')))}</b></font><br/><font size=7 color='#64748B'>{_x(str(f['evidence']))}</font>", styles['Normal']),
-                Paragraph(f"<b>{_x(str(f['title']))}</b><br/><font size=8><b>Explanation:</b> {_x(str(f['description']))}</font><br/><font size=7 color='#047857'><b>Solution:</b> {_x(str(f['recommendation']))}</font>", styles['Normal'])
+                Paragraph(f"<b>{_x(str(f['title']))}</b>{cwe_txt}<br/><font size=8><b>Explanation:</b> {_x(str(f['description']))}</font>{why_txt}<br/><font size=7 color='#047857'><b>Solution:</b> {_x(str(f.get('solution') or f['recommendation']))}</font>", styles['Normal'])
             ])
 
         t = Table(table_data, colWidths=[55, 45, 30, 160, 250])
